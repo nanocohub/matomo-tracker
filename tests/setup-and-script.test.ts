@@ -101,12 +101,14 @@ describe('the one-time configuration', () => {
       requireCookieConsent: true,
       heartbeatSeconds: 30,
       jsErrorTracking: true,
+      sendBeacon: true,
     }).push(['ping']);
 
     expect(queuedCommands()).toEqual([
       ['setTrackerUrl', `${MATOMO_URL}/matomo.php`],
       ['setSiteId', 7],
       ['setRequestMethod', 'POST'],
+      ['alwaysUseSendBeacon'],
       ['setDomains', ['*.example.com']],
       ['setCookieDomain', '*.example.com'],
       ['requireCookieConsent'],

@@ -1,15 +1,26 @@
 'use strict';
 
+// src/command.ts
+function withoutTrailingUndefined(command) {
+  let length = command.length;
+  while (length > 0 && command[length - 1] === void 0) length -= 1;
+  return command.slice(0, length);
+}
+
 // src/config.ts
 var DEFAULT_HEARTBEAT_SECONDS = 15;
 var DEFAULT_MAX_ERROR_EVENTS_PER_PAGE = 10;
+var PAGE_ORIGIN_PROBE = "https://page-origin.invalid";
 function resolveConfig(options) {
   var _a, _b, _c;
   const baseUrl = parseHttpsBaseUrl(options.url);
+  const scriptUrl = resolveEndpoint(options.scriptUrl, baseUrl, "matomo.js");
+  const trackerUrl = resolveEndpoint(options.trackerUrl, baseUrl, "matomo.php");
   const siteId = parsePositiveInteger(options.siteId);
   return {
-    enabled: options.enabled !== false && baseUrl !== null && siteId !== null,
-    baseUrl: baseUrl != null ? baseUrl : "",
+    enabled: options.enabled !== false && scriptUrl !== null && trackerUrl !== null && siteId !== null,
+    scriptUrl: scriptUrl != null ? scriptUrl : "",
+    trackerUrl: trackerUrl != null ? trackerUrl : "",
     siteId: siteId != null ? siteId : 0,
     linkTracking: options.linkTracking !== false,
     heartbeatSeconds: resolveHeartbeat(options.heartbeatSeconds),
@@ -20,6 +31,7 @@ function resolveConfig(options) {
     cookieDomain: options.cookieDomain || void 0,
     requireCookieConsent: options.requireCookieConsent === true,
     requestMethod: options.requestMethod,
+    sendBeacon: typeof options.sendBeacon === "boolean" ? options.sendBeacon : void 0,
     maxErrorEventsPerPage: resolveErrorCap(options.maxErrorEventsPerPage)
   };
 }
@@ -27,11 +39,28 @@ function identity(path) {
   return path;
 }
 function parseHttpsBaseUrl(value) {
+  const parsed = typeof value === "string" ? parseHttps(value) : null;
+  return parsed === null ? null : `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+function resolveEndpoint(override, baseUrl, file) {
+  const value = typeof override === "string" ? override.trim() : override;
+  if (value === void 0 || value === null || value === "") return baseUrl === null ? null : `${baseUrl}/${file}`;
   if (typeof value !== "string") return null;
+  return value.startsWith("/") ? parseSameOriginPath(value) : parseHttpsUrl(value);
+}
+function parseSameOriginPath(value) {
+  const parsed = parseHttps(value, PAGE_ORIGIN_PROBE);
+  if ((parsed == null ? void 0 : parsed.origin) !== PAGE_ORIGIN_PROBE || parsed.pathname.startsWith("//")) return null;
+  return `${parsed.pathname}${parsed.search}`;
+}
+function parseHttpsUrl(value) {
+  const parsed = parseHttps(value);
+  return parsed === null ? null : `${parsed.origin}${parsed.pathname}${parsed.search}`;
+}
+function parseHttps(value, base) {
   try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== "https:") return null;
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    const parsed = new URL(value.trim(), base);
+    return parsed.protocol === "https:" ? parsed : null;
   } catch (e) {
     return null;
   }
@@ -80,6 +109,17 @@ function toDimensionEntries(dimensions) {
 function dimensionCommand([id, value]) {
   return value === null ? ["deleteCustomDimension", id] : ["setCustomDimension", id, value];
 }
+function hitDimensions(dimensions) {
+  const entries = toDimensionEntries(dimensions).filter(
+    (entry) => entry[1] !== null
+  );
+  if (entries.length === 0) return void 0;
+  const result = {};
+  entries.forEach(([id, value]) => {
+    result[`dimension${id}`] = value;
+  });
+  return result;
+}
 
 // src/event.ts
 var MAX_EVENT_NAME_LENGTH = 100;
@@ -99,10 +139,7 @@ function buildEventCommand(event, logger) {
   }
   const name = normalizeEventName(event.name, logger);
   const value = isFiniteNumber(event.value) ? event.value : void 0;
-  const command = ["trackEvent", category, action];
-  if (name !== void 0 || value !== void 0) command.push(name);
-  if (value !== void 0) command.push(value);
-  return command;
+  return withoutTrailingUndefined(["trackEvent", category, action, name, value, hitDimensions(event.dimensions)]);
 }
 function normalizeEventName(rawName, logger) {
   const name = cleanText(rawName);
@@ -185,9 +222,10 @@ function normalizeCategory(category) {
 // src/init-commands.ts
 function buildInitCommands(config, page) {
   const commands = [
-    ["setTrackerUrl", `${config.baseUrl}/matomo.php`],
+    ["setTrackerUrl", config.trackerUrl],
     ["setSiteId", config.siteId],
     config.requestMethod ? ["setRequestMethod", config.requestMethod] : null,
+    sendBeaconCommand(config.sendBeacon),
     config.domains.length > 0 ? ["setDomains", config.domains] : null,
     config.cookieDomain ? ["setCookieDomain", config.cookieDomain] : null,
     config.requireCookieConsent ? ["requireCookieConsent"] : null,
@@ -199,16 +237,24 @@ function buildInitCommands(config, page) {
   ];
   return commands.filter((command) => command !== null);
 }
+function sendBeaconCommand(sendBeacon) {
+  if (sendBeacon === void 0) return null;
+  return [sendBeacon ? "alwaysUseSendBeacon" : "disableAlwaysUseSendBeacon"];
+}
 
 // src/logger.ts
 function createLogger(debug) {
   if (!debug) return { command: noop, warn: noop };
   return {
-    command: (command) => console.info("[matomo]", ...command),
+    command: (command) => console.info("[matomo]", ...command.map(copyCustomData)),
     warn: (message, ...details) => console.warn(`[matomo] ${message}`, ...details)
   };
 }
 function noop() {
+}
+function copyCustomData(argument) {
+  const isPlainObject = typeof argument === "object" && argument !== null && !Array.isArray(argument);
+  return isPlainObject ? { ...argument } : argument;
 }
 
 // src/page-url.ts
@@ -265,13 +311,17 @@ var RESERVED_QUEUE_COMMANDS = 100;
 function isBrowser() {
   return typeof window !== "undefined" && typeof document !== "undefined";
 }
+function hasRoomFor(count, options = {}) {
+  const queue = window._paq;
+  const limit = MAX_QUEUED_COMMANDS + (options.useReserve ? RESERVED_QUEUE_COMMANDS : 0);
+  return !Array.isArray(queue) || queue.length + count <= limit;
+}
 function enqueue(commands, options = {}) {
   var _a, _b;
+  const cleanup = (_a = options.cleanup) != null ? _a : [];
+  if (!hasRoomFor(commands.length + cleanup.length, options)) return false;
   const target = window;
-  const queue = (_a = target._paq) != null ? _a : target._paq = [];
-  const cleanup = (_b = options.cleanup) != null ? _b : [];
-  const limit = MAX_QUEUED_COMMANDS + (options.useReserve ? RESERVED_QUEUE_COMMANDS : 0);
-  if (Array.isArray(queue) && queue.length + commands.length + cleanup.length > limit) return false;
+  const queue = (_b = target._paq) != null ? _b : target._paq = [];
   try {
     commands.forEach((command) => queue.push(command));
   } finally {
@@ -306,11 +356,11 @@ var MAX_SEARCH_KEYWORD_LENGTH = 100;
 function buildSiteSearchCommand(search) {
   const keyword = truncateText(cleanText(search == null ? void 0 : search.keyword), MAX_SEARCH_KEYWORD_LENGTH);
   if (!keyword) return null;
-  const category = cleanText(search.category) || false;
-  if (isFiniteNumber(search.resultsCount) && search.resultsCount >= 0) {
-    return ["trackSiteSearch", keyword, category, search.resultsCount];
-  }
-  return category === false ? ["trackSiteSearch", keyword] : ["trackSiteSearch", keyword, category];
+  const resultsCount = isFiniteNumber(search.resultsCount) && search.resultsCount >= 0 ? search.resultsCount : void 0;
+  const dimensions = hitDimensions(search.dimensions);
+  const placeholder = resultsCount !== void 0 || dimensions !== void 0 ? false : void 0;
+  const category = cleanText(search.category) || placeholder;
+  return withoutTrailingUndefined(["trackSiteSearch", keyword, category, resultsCount, dimensions]);
 }
 
 // src/tab-memory.ts
@@ -359,12 +409,12 @@ function createMatomoTracker(options) {
   function sendAll(commands, options2 = {}) {
     var _a;
     const group = [...commands, ...(_a = options2.cleanup) != null ? _a : []];
-    if (!enqueue(commands, options2)) {
+    if (!hasRoomFor(group.length, options2)) {
       logger.warn("queue is full, commands dropped", group);
       return false;
     }
     group.forEach((command) => logger.command(command));
-    return true;
+    return enqueue(commands, options2);
   }
   const send = (command) => sendAll([command]);
   function start() {
@@ -377,7 +427,7 @@ function createMatomoTracker(options) {
       sameOriginReferrerUrl: buildSameOriginReferrerUrl(document.referrer, href, config)
     };
     sendAll(buildInitCommands(config, page));
-    injectMatomoScript(`${config.baseUrl}/matomo.js`, () => turnTrackingOff("matomo.js could not be loaded"));
+    injectMatomoScript(config.scriptUrl, () => turnTrackingOff("matomo.js could not be loaded"));
   }
   function turnTrackingOff(reason) {
     state.scriptFailed = true;
@@ -445,20 +495,29 @@ function createMatomoTracker(options) {
   function setDimensions(dimensions) {
     run(() => void sendAll(toDimensionEntries(dimensions).map(dimensionCommand)));
   }
-  function sendPageView(url, title) {
+  function sendPageHit(hit) {
     const commands = [];
     if (state.lastViewUrl !== null) commands.push(["setReferrerUrl", state.lastViewUrl]);
-    commands.push(["setCustomUrl", url], ["setDocumentTitle", title]);
-    const parameters = oneHitParameters();
-    if (!parameters) return sendAll([...commands, ["trackPageView"]]);
-    commands.push(["appendToTrackingUrl", parameters], ["trackPageView"]);
+    commands.push(["setCustomUrl", hit.url]);
+    if (hit.title !== void 0) commands.push(["setDocumentTitle", hit.title]);
+    if (!hit.parameters) return sendAll([...commands, hit.command]);
+    commands.push(["appendToTrackingUrl", hit.parameters], hit.command);
     return sendAll(commands, { cleanup: [["appendToTrackingUrl", ""]] });
   }
-  function oneHitParameters() {
-    const parameters = [];
-    if (state.newVisitPending) parameters.push(NEW_VISIT_PARAMETER);
-    if (state.pendingProduct !== null) parameters.push(state.pendingProduct);
-    return parameters.join("&");
+  function markPageTracked(url) {
+    state.lastViewUrl = url;
+    state.errorEventsOnPage = 0;
+    if (state.newVisitPending) setNewVisitPending(false);
+  }
+  function newVisitParameter() {
+    return state.newVisitPending ? NEW_VISIT_PARAMETER : "";
+  }
+  function pageViewParameters() {
+    var _a;
+    return [newVisitParameter(), (_a = state.pendingProduct) != null ? _a : ""].filter(Boolean).join("&");
+  }
+  function resolvePageUrl(requested) {
+    return buildPageUrl(requested != null ? requested : window.location.href, window.location.href, config);
   }
   function dropPendingProduct() {
     if (state.pendingProduct === null) return;
@@ -467,8 +526,8 @@ function createMatomoTracker(options) {
   }
   function trackPageView(view) {
     run(() => {
-      var _a, _b;
-      const url = buildPageUrl((_a = view == null ? void 0 : view.url) != null ? _a : window.location.href, window.location.href, config);
+      var _a;
+      const url = resolvePageUrl(view == null ? void 0 : view.url);
       if (url === null) {
         logger.warn("page view dropped: not an http(s) URL", view == null ? void 0 : view.url);
         return;
@@ -477,11 +536,16 @@ function createMatomoTracker(options) {
         dropPendingProduct();
         return;
       }
-      if (!sendPageView(url, toWellFormed(String((_b = view == null ? void 0 : view.title) != null ? _b : document.title)))) return;
-      state.lastViewUrl = url;
-      state.errorEventsOnPage = 0;
+      const sent = sendPageHit({
+        url,
+        title: toWellFormed(String((_a = view == null ? void 0 : view.title) != null ? _a : document.title)),
+        // The title is set above, so the custom title argument holds only the place of the dimensions.
+        command: withoutTrailingUndefined(["trackPageView", void 0, hitDimensions(view == null ? void 0 : view.dimensions)]),
+        parameters: pageViewParameters()
+      });
+      if (!sent) return;
+      markPageTracked(url);
       state.pendingProduct = null;
-      if (state.newVisitPending) setNewVisitPending(false);
     });
   }
   function sendEvent(event) {
@@ -498,8 +562,18 @@ function createMatomoTracker(options) {
         logger.warn("site search dropped: keyword is empty", search);
         return;
       }
-      send(command);
+      if (search.page) trackSearchPage(command, search.page);
+      else send(command);
     });
+  }
+  function trackSearchPage(command, page) {
+    const requested = page === true ? void 0 : page.url;
+    const url = resolvePageUrl(requested);
+    if (url === null) {
+      logger.warn("site search dropped: its page is not an http(s) URL", requested);
+      return;
+    }
+    if (sendPageHit({ url, command, parameters: newVisitParameter() })) markPageTracked(url);
   }
   function trackError(kind) {
     run(() => {

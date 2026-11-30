@@ -25,3 +25,24 @@ export function toDimensionEntries(dimensions: DimensionMap | undefined): Dimens
 export function dimensionCommand([id, value]: DimensionEntry): unknown[] {
   return value === null ? ['deleteCustomDimension', id] : ['setCustomDimension', id, value];
 }
+
+/** Dimensions for one hit, keyed the way matomo.js reads them from its custom data. Blank values are left out. */
+export type HitDimensions = Record<`dimension${number}`, string>;
+
+/**
+ * The custom data argument of `trackPageView`, `trackEvent` and `trackSiteSearch` that sends these dimensions with
+ * that hit only, or `undefined` when none has a value. matomo.js sends such a value instead of a dimension of the
+ * same id set before, for that hit, and sets nothing that outlives it.
+ */
+export function hitDimensions(dimensions: DimensionMap | undefined): HitDimensions | undefined {
+  const entries = toDimensionEntries(dimensions).filter(
+    (entry): entry is readonly [number, string] => entry[1] !== null,
+  );
+  if (entries.length === 0) return undefined;
+
+  const result: HitDimensions = {};
+  entries.forEach(([id, value]) => {
+    result[`dimension${id}`] = value;
+  });
+  return result;
+}

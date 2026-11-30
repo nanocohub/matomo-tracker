@@ -1,5 +1,6 @@
+import { withoutTrailingUndefined } from './command';
 import { resolveConfig } from './config';
-import { dimensionCommand, toDimensionEntries } from './dimensions';
+import { dimensionCommand, hitDimensions, toDimensionEntries } from './dimensions';
 import type { DimensionEntry } from './dimensions';
 import {
   cartUpdateCommand,
@@ -13,7 +14,7 @@ import { buildEventCommand, isFiniteNumber } from './event';
 import { buildInitCommands } from './init-commands';
 import { createLogger } from './logger';
 import { buildPageUrl, buildSameOriginReferrerUrl } from './page-url';
-import { discardQueuedCommands, enqueue, isBrowser } from './queue';
+import { discardQueuedCommands, enqueue, hasRoomFor, isBrowser } from './queue';
 import type { EnqueueOptions } from './queue';
 import { injectMatomoScript } from './script';
 import { buildSiteSearchCommand } from './site-search';
@@ -26,6 +27,7 @@ import type {
   MatomoTrackerOptions,
   PageView,
   SiteSearch,
+  SiteSearchPage,
   TrackedEvent,
   UserIdentity,
 } from './types';
@@ -37,6 +39,16 @@ interface Identity {
   userId: string;
   key: string;
   dimensionIds: number[];
+}
+
+/** A hit that stands for a page: a page view, or a site search tracked as its results page. */
+interface PageHit {
+  /** The sanitized URL the hit reports. */
+  url: string;
+  title?: string;
+  command: MatomoCommand;
+  /** Parameters for this one hit, URL-encoded; `''` for none. */
+  parameters: string;
 }
 
 interface TrackerState {
@@ -82,12 +94,14 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
   /** Returns whether the commands were queued, all of them or none. */
   function sendAll(commands: MatomoCommand[], options: EnqueueOptions = {}): boolean {
     const group = [...commands, ...(options.cleanup ?? [])];
-    if (!enqueue(commands, options)) {
+    if (!hasRoomFor(group.length, options)) {
       logger.warn('queue is full, commands dropped', group);
       return false;
     }
+    // Logged before they are pushed: once loaded, matomo.js applies each command at once, and takes the
+    // dimensions out of the custom data object of a hit while it sends it.
     group.forEach((command) => logger.command(command));
-    return true;
+    return enqueue(commands, options);
   }
 
   const send = (command: MatomoCommand): boolean => sendAll([command]);
@@ -103,7 +117,7 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
       sameOriginReferrerUrl: buildSameOriginReferrerUrl(document.referrer, href, config),
     };
     sendAll(buildInitCommands(config, page));
-    injectMatomoScript(`${config.baseUrl}/matomo.js`, () => turnTrackingOff('matomo.js could not be loaded'));
+    injectMatomoScript(config.scriptUrl, () => turnTrackingOff('matomo.js could not be loaded'));
   }
 
   function turnTrackingOff(reason: string): void {
@@ -189,26 +203,40 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
     run(() => void sendAll(toDimensionEntries(dimensions).map(dimensionCommand)));
   }
 
-  /** Queues the page view, and returns whether it was queued. */
-  function sendPageView(url: string, title: string): boolean {
+  /** Queues the hit with the previous tracked page as its referrer, and returns whether it was queued. */
+  function sendPageHit(hit: PageHit): boolean {
     const commands: MatomoCommand[] = [];
     if (state.lastViewUrl !== null) commands.push(['setReferrerUrl', state.lastViewUrl]);
-    commands.push(['setCustomUrl', url], ['setDocumentTitle', title]);
+    commands.push(['setCustomUrl', hit.url]);
+    if (hit.title !== undefined) commands.push(['setDocumentTitle', hit.title]);
 
     // matomo.js adds appended parameters to every request after them, so they are set for this one hit and
     // cleared right after it, even if matomo.js throws while applying the hit.
-    const parameters = oneHitParameters();
-    if (!parameters) return sendAll([...commands, ['trackPageView']]);
-    commands.push(['appendToTrackingUrl', parameters], ['trackPageView']);
+    if (!hit.parameters) return sendAll([...commands, hit.command]);
+    commands.push(['appendToTrackingUrl', hit.parameters], hit.command);
     return sendAll(commands, { cleanup: [['appendToTrackingUrl', '']] });
   }
 
+  /** What a page hit changes once it was queued. */
+  function markPageTracked(url: string): void {
+    state.lastViewUrl = url;
+    state.errorEventsOnPage = 0;
+    if (state.newVisitPending) setNewVisitPending(false);
+  }
+
+  /** The pending new visit flag, as a parameter of the next page hit only. */
+  function newVisitParameter(): string {
+    return state.newVisitPending ? NEW_VISIT_PARAMETER : '';
+  }
+
   /** The pending new visit flag and product view, as parameters of the next page view only. */
-  function oneHitParameters(): string {
-    const parameters: string[] = [];
-    if (state.newVisitPending) parameters.push(NEW_VISIT_PARAMETER);
-    if (state.pendingProduct !== null) parameters.push(state.pendingProduct);
-    return parameters.join('&');
+  function pageViewParameters(): string {
+    return [newVisitParameter(), state.pendingProduct ?? ''].filter(Boolean).join('&');
+  }
+
+  /** The sanitized URL of the page a hit stands for, or `null` when it is not an http(s) URL. */
+  function resolvePageUrl(requested: string | undefined): string | null {
+    return buildPageUrl(requested ?? window.location.href, window.location.href, config);
   }
 
   /** A product viewed again on the page already tracked (a remounted component) belongs to that page. */
@@ -220,7 +248,7 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
 
   function trackPageView(view?: PageView): void {
     run(() => {
-      const url = buildPageUrl(view?.url ?? window.location.href, window.location.href, config);
+      const url = resolvePageUrl(view?.url);
       if (url === null) {
         logger.warn('page view dropped: not an http(s) URL', view?.url);
         return;
@@ -229,12 +257,17 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
         dropPendingProduct(); // kept pending, it would ride on the next page instead
         return;
       }
-      if (!sendPageView(url, toWellFormed(String(view?.title ?? document.title)))) return;
+      const sent = sendPageHit({
+        url,
+        title: toWellFormed(String(view?.title ?? document.title)),
+        // The title is set above, so the custom title argument holds only the place of the dimensions.
+        command: withoutTrailingUndefined(['trackPageView', undefined, hitDimensions(view?.dimensions)]),
+        parameters: pageViewParameters(),
+      });
+      if (!sent) return;
 
-      state.lastViewUrl = url;
-      state.errorEventsOnPage = 0;
+      markPageTracked(url);
       state.pendingProduct = null;
-      if (state.newVisitPending) setNewVisitPending(false);
     });
   }
 
@@ -255,8 +288,23 @@ export function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracke
         logger.warn('site search dropped: keyword is empty', search);
         return;
       }
-      send(command);
+      if (search.page) trackSearchPage(command, search.page);
+      else send(command);
     });
+  }
+
+  /**
+   * A search is never skipped as a repeat, but it counts as the view of its page: a `trackPageView` of the
+   * same URL right after it is skipped. It carries no product view, which stays pending for the next page view.
+   */
+  function trackSearchPage(command: MatomoCommand, page: true | SiteSearchPage): void {
+    const requested = page === true ? undefined : page.url;
+    const url = resolvePageUrl(requested);
+    if (url === null) {
+      logger.warn('site search dropped: its page is not an http(s) URL', requested);
+      return;
+    }
+    if (sendPageHit({ url, command, parameters: newVisitParameter() })) markPageTracked(url);
   }
 
   function trackError(kind: string): void {
