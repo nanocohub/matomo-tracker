@@ -56,22 +56,38 @@ describe('scriptUrl and trackerUrl', () => {
     expect(createMatomoTracker({ siteId: 22, trackerUrl: '/api/pulse' }).enabled).toBe(false);
   });
 
-  it.each([
+  const rejectedValues: Array<[string, unknown]> = [
     ['a protocol-relative url', '//evil.example.com/matomo.js'],
     ['a path that browsers resolve on another host', '/\\evil.example.com/matomo.js'],
     ['a path with a tab that browsers strip', '/\t/evil.example.com/matomo.js'],
+    ['a dot segment that normalizes to another host', '/.//evil.example.com/matomo.js'],
+    ['an encoded dot segment', '/%2e//evil.example.com/matomo.js'],
+    ['a parent segment', '/a/..//evil.example.com/matomo.js'],
+    ['an encoded parent segment above the root', '/%2E%2E//evil.example.com/matomo.js'],
+    ['a dot segment before a backslash', '/./\\evil.example.com/matomo.js'],
     ['an http url', 'http://cdn.example.com/matomo.js'],
     ['a javascript url', 'javascript:alert(1)'],
     ['a path without a leading slash, which would depend on the current page', 'api/pulse/script'],
     ['a value that is not a string', 42],
-  ])('disable the tracker for %s, rather than bypass the proxy', (_label, scriptUrl) => {
-    const tracker = createTracker({ scriptUrl: scriptUrl as string });
+  ];
 
-    tracker.trackPageView();
+  describe.each(['scriptUrl', 'trackerUrl'] as const)('as %s', (option) => {
+    it.each(rejectedValues)('disable the tracker for %s, rather than bypass the proxy', (_label, value) => {
+      const tracker = createTracker({ [option]: value as string });
 
-    expect(tracker.enabled).toBe(false);
-    expect(queuedCommands()).toEqual([]);
-    expect(matomoScripts()).toEqual([]);
+      tracker.trackPageView();
+
+      expect(tracker.enabled).toBe(false);
+      expect(queuedCommands()).toEqual([]);
+      expect(matomoScripts()).toEqual([]);
+    });
+  });
+
+  it('keep a path with dot segments or a double slash that stays on the page origin', () => {
+    createTracker({ scriptUrl: '/api/./pulse/../pulse/script', trackerUrl: '/api//pulse' }).push(['ping']);
+
+    expect(queuedCommands()[0]).toEqual(['setTrackerUrl', '/api//pulse']);
+    expect(scriptSource()).toBe('/api/pulse/script');
   });
 
   it('do not change the default urls when left out', () => {

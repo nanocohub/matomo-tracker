@@ -69,10 +69,14 @@ function resolveEndpoint(override: unknown, baseUrl: string | null, file: string
   return value.startsWith('/') ? parseSameOriginPath(value) : parseHttpsUrl(value);
 }
 
-/** A path such as `/api/pulse`, as long as the browser resolves it on the page's own origin (`//host` does not). */
+/**
+ * A path such as `/api/pulse`, as long as the browser resolves it on the page's own origin (`//host` does not).
+ * The normalized path is checked too: removing dot segments turns `/.//host/x` into `//host/x`, another host again.
+ */
 function parseSameOriginPath(value: string): string | null {
   const parsed = parseHttps(value, PAGE_ORIGIN_PROBE);
-  return parsed?.origin === PAGE_ORIGIN_PROBE ? `${parsed.pathname}${parsed.search}` : null;
+  if (parsed?.origin !== PAGE_ORIGIN_PROBE || parsed.pathname.startsWith('//')) return null;
+  return `${parsed.pathname}${parsed.search}`;
 }
 
 function parseHttpsUrl(value: string): string | null {

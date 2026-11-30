@@ -48,7 +48,8 @@ function resolveEndpoint(override, baseUrl, file) {
 }
 function parseSameOriginPath(value) {
   const parsed = parseHttps(value, PAGE_ORIGIN_PROBE);
-  return (parsed == null ? void 0 : parsed.origin) === PAGE_ORIGIN_PROBE ? `${parsed.pathname}${parsed.search}` : null;
+  if ((parsed == null ? void 0 : parsed.origin) !== PAGE_ORIGIN_PROBE || parsed.pathname.startsWith("//")) return null;
+  return `${parsed.pathname}${parsed.search}`;
 }
 function parseHttpsUrl(value) {
   const parsed = parseHttps(value);
@@ -243,11 +244,15 @@ function sendBeaconCommand(sendBeacon) {
 function createLogger(debug) {
   if (!debug) return { command: noop, warn: noop };
   return {
-    command: (command) => console.info("[matomo]", ...command),
+    command: (command) => console.info("[matomo]", ...command.map(copyCustomData)),
     warn: (message, ...details) => console.warn(`[matomo] ${message}`, ...details)
   };
 }
 function noop() {
+}
+function copyCustomData(argument) {
+  const isPlainObject = typeof argument === "object" && argument !== null && !Array.isArray(argument);
+  return isPlainObject ? { ...argument } : argument;
 }
 
 // src/page-url.ts
@@ -349,17 +354,11 @@ var MAX_SEARCH_KEYWORD_LENGTH = 100;
 function buildSiteSearchCommand(search) {
   const keyword = truncateText(cleanText(search == null ? void 0 : search.keyword), MAX_SEARCH_KEYWORD_LENGTH);
   if (!keyword) return null;
-  const category = cleanText(search.category) || void 0;
   const resultsCount = isFiniteNumber(search.resultsCount) && search.resultsCount >= 0 ? search.resultsCount : void 0;
-  const command = withoutTrailingUndefined([
-    "trackSiteSearch",
-    keyword,
-    category,
-    resultsCount,
-    hitDimensions(search.dimensions)
-  ]);
-  if (category === void 0 && command.length > 3) command[2] = false;
-  return command;
+  const dimensions = hitDimensions(search.dimensions);
+  const placeholder = resultsCount !== void 0 || dimensions !== void 0 ? false : void 0;
+  const category = cleanText(search.category) || placeholder;
+  return withoutTrailingUndefined(["trackSiteSearch", keyword, category, resultsCount, dimensions]);
 }
 
 // src/tab-memory.ts

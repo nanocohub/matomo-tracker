@@ -91,8 +91,9 @@ string `'true'`, which does not count). matomo.js dedupes identical errors itsel
 
 **`scriptUrl` and `trackerUrl`, for a first-party proxy.** They replace `${url}/matomo.js` and `${url}/matomo.php`,
 each on its own. A value is either an absolute https URL or a path on the page's own origin (`/api/pulse`); a
-query string is kept, a `#fragment` dropped. Anything else (`http:`, `//other-host`, `/\other-host`, a path without
-a leading `/`) disables the tracker instead of quietly sending hits past the proxy. A blank value counts as unset and
+query string is kept, a `#fragment` dropped. Anything else (`http:`, `//other-host`, `/\other-host`, a path that
+resolves to one such as `/.//other-host`, a path without a leading `/`) disables the tracker instead of quietly
+sending hits past the proxy. A blank value counts as unset and
 falls back to `url`. With both set, `url` may be left out. See the recipe below.
 
 **`sendBeacon`.** With sendBeacon on, matomo.js sends every request through `navigator.sendBeacon`, which the browser
@@ -163,9 +164,11 @@ custom data argument matomo.js reads them from (`{ dimension5: 'value' }`), so n
 heartbeat or an outlink could carry. Use them for action-scope dimensions: the route template of a page view, the
 target of an event. A value there wins over a `setDimensions` or `identify` value of the same id for that hit. Values
 are cleaned like the others (trimmed, at most 255 characters); a blank one, or an id that is not a positive integer,
-is left out, so a hit-level value cannot remove a sticky one. Without any, the command is exactly as in 1.0.
+is left out, so a hit-level value cannot remove a sticky one. Without any, the command is exactly as in 1.0. A page
+view skipped as a repeat of the last URL sends nothing, so its dimensions are dropped with it; pass `force: true` to
+send it anyway.
 
-**`trackPageView({ url?, title?, force? })`**. The URL defaults to `window.location.href` and may be a path.
+**`trackPageView({ url?, title?, force?, dimensions? })`**. The URL defaults to `window.location.href` and may be a path.
 It is reduced to `origin + normalizePath(pathname) + kept query params`. The commands go out in this order:
 `setReferrerUrl` (the previous tracked URL; none for the first view of a page load, see below), `setCustomUrl`,
 `setDocumentTitle`, then, when a new visit or a product view is pending, `appendToTrackingUrl` with their
@@ -325,8 +328,10 @@ export const matomo = createMatomoTracker({
 });
 ```
 
-A Content-Security-Policy then needs no Matomo host at all: everything is on the page's own origin. If the app sets a
-`basePath`, include it in both paths.
+The tracker route must accept **POST** as well as GET: matomo.js sends with `navigator.sendBeacon` by default (see
+`sendBeacon`), which is a POST to `trackerUrl` with the tracking parameters in the query string and an empty body.
+Bulk requests (`{"requests": [...]}`) are POSTed too. A Content-Security-Policy then needs no Matomo host at all:
+everything is on the page's own origin. If the app sets a `basePath`, include it in both paths.
 
 ### Rails with importmap (no bundler)
 
