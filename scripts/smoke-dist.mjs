@@ -22,7 +22,7 @@ function assertScenario(window, createMatomoTracker) {
 
   tracker.identify({ userId: 'u1', dimensions: { 1: 'admin' } });
   tracker.trackPageView({ url: '/orders/5?code=secret#frag' });
-  tracker.trackEvent({ category: 'Orders', action: 'Export', name: 'csv' });
+  tracker.trackEvent({ category: 'Orders', action: 'Export', name: 'csv', dimensions: { 5: 'bulk' } });
 
   // Round trip through JSON: code evaluated inside the jsdom window builds arrays of that realm.
   const queued = JSON.parse(JSON.stringify(window._paq));
@@ -36,7 +36,7 @@ function assertScenario(window, createMatomoTracker) {
     ['setCustomUrl', 'https://app.example.com/orders/5'],
     ['setDocumentTitle', 'Orders'],
     ['trackPageView'],
-    ['trackEvent', 'Orders', 'Export', 'csv'],
+    ['trackEvent', 'Orders', 'Export', 'csv', null, { dimension5: 'bulk' }],
   ]);
   assert.equal(window.document.querySelectorAll('script[data-nanoco-matomo]').length, 1);
 }

@@ -12,6 +12,7 @@ export type {
   MatomoTrackerOptions,
   PageView,
   SiteSearch,
+  SiteSearchPage,
   TrackedEvent,
   UserIdentity,
 } from './types';

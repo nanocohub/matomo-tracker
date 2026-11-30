@@ -1,3 +1,5 @@
+import { withoutTrailingUndefined } from './command';
+import { hitDimensions } from './dimensions';
 import type { Logger } from './logger';
 import { cleanText, truncateText } from './text';
 import type { MatomoCommand, TrackedEvent } from './types';
@@ -14,7 +16,8 @@ const MAX_WORDS_IN_NAME = 8;
 
 /**
  * Builds the `trackEvent` command, or returns `null` when category or action is blank.
- * Matomo omits an `undefined` name or value, so those stay `undefined` rather than becoming `''`.
+ * Matomo omits an `undefined` name or value, so those stay `undefined` rather than becoming `''`, and hold
+ * the place of the dimensions that may follow them.
  */
 export function buildEventCommand(event: TrackedEvent, logger: Logger): MatomoCommand | null {
   const category = cleanText(event.category);
@@ -26,10 +29,7 @@ export function buildEventCommand(event: TrackedEvent, logger: Logger): MatomoCo
 
   const name = normalizeEventName(event.name, logger);
   const value = isFiniteNumber(event.value) ? event.value : undefined;
-  const command: MatomoCommand = ['trackEvent', category, action];
-  if (name !== undefined || value !== undefined) command.push(name);
-  if (value !== undefined) command.push(value);
-  return command;
+  return withoutTrailingUndefined(['trackEvent', category, action, name, value, hitDimensions(event.dimensions)]);
 }
 
 function normalizeEventName(rawName: unknown, logger: Logger): string | undefined {

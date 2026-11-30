@@ -1,5 +1,5 @@
-import { M as MatomoTrackerOptions, a as MatomoTracker } from './types-C9uOkf6-.cjs';
-export { D as DimensionMap, b as DimensionValue, E as EcommerceCategory, c as EcommerceItem, d as EcommerceOrder, e as EcommerceProduct, f as MatomoCommand, g as MatomoEcommerce, P as PageView, S as SiteSearch, T as TrackedEvent, U as UserIdentity } from './types-C9uOkf6-.cjs';
+import { M as MatomoTrackerOptions, a as MatomoTracker } from './types-UwcPA5Zo.cjs';
+export { D as DimensionMap, b as DimensionValue, E as EcommerceCategory, c as EcommerceItem, d as EcommerceOrder, e as EcommerceProduct, f as MatomoCommand, g as MatomoEcommerce, P as PageView, S as SiteSearch, h as SiteSearchPage, T as TrackedEvent, U as UserIdentity } from './types-UwcPA5Zo.cjs';
 
 /**
  * Creates a tracker. Nothing happens until it is first used: no script, no `_paq` writes.

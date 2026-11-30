@@ -17,9 +17,10 @@ export interface InitPage {
  */
 export function buildInitCommands(config: ResolvedConfig, page: InitPage): MatomoCommand[] {
   const commands: Array<MatomoCommand | null> = [
-    ['setTrackerUrl', `${config.baseUrl}/matomo.php`],
+    ['setTrackerUrl', config.trackerUrl],
     ['setSiteId', config.siteId],
     config.requestMethod ? ['setRequestMethod', config.requestMethod] : null,
+    sendBeaconCommand(config.sendBeacon),
     config.domains.length > 0 ? ['setDomains', config.domains] : null,
     config.cookieDomain ? ['setCookieDomain', config.cookieDomain] : null,
     config.requireCookieConsent ? ['requireCookieConsent'] : null,
@@ -30,4 +31,9 @@ export function buildInitCommands(config: ResolvedConfig, page: InitPage): Matom
     config.jsErrorTracking ? ['enableJSErrorTracking'] : null,
   ];
   return commands.filter((command): command is MatomoCommand => command !== null);
+}
+
+function sendBeaconCommand(sendBeacon: boolean | undefined): MatomoCommand | null {
+  if (sendBeacon === undefined) return null;
+  return [sendBeacon ? 'alwaysUseSendBeacon' : 'disableAlwaysUseSendBeacon'];
 }

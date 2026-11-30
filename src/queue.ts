@@ -34,6 +34,13 @@ export interface EnqueueOptions {
   cleanup?: MatomoCommand[];
 }
 
+/** Whether `count` more commands fit in the queue. Once matomo.js runs, its queue takes any number. */
+export function hasRoomFor(count: number, options: EnqueueOptions = {}): boolean {
+  const queue = (window as MatomoWindow)._paq;
+  const limit = MAX_QUEUED_COMMANDS + (options.useReserve ? RESERVED_QUEUE_COMMANDS : 0);
+  return !Array.isArray(queue) || queue.length + count <= limit;
+}
+
 /**
  * Queues the commands (and their cleanup) together or not at all, and returns whether they were queued.
  *
@@ -43,11 +50,11 @@ export interface EnqueueOptions {
  * at once and can throw; the cleanup is pushed anyway, then the error goes on to the caller.
  */
 export function enqueue(commands: MatomoCommand[], options: EnqueueOptions = {}): boolean {
+  const cleanup = options.cleanup ?? [];
+  if (!hasRoomFor(commands.length + cleanup.length, options)) return false;
+
   const target = window as MatomoWindow;
   const queue = target._paq ?? (target._paq = []);
-  const cleanup = options.cleanup ?? [];
-  const limit = MAX_QUEUED_COMMANDS + (options.useReserve ? RESERVED_QUEUE_COMMANDS : 0);
-  if (Array.isArray(queue) && queue.length + commands.length + cleanup.length > limit) return false;
 
   try {
     commands.forEach((command) => queue.push(command));

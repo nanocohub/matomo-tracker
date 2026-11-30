@@ -5,8 +5,18 @@ type DimensionValue = string | null | undefined;
 /** Custom dimension id -> value. */
 type DimensionMap = Record<number, DimensionValue>;
 interface MatomoTrackerOptions {
-    /** Matomo base URL, e.g. `https://analytics.nanoco.com.vn`. Must be https. */
-    url: string;
+    /**
+     * Matomo base URL, e.g. `https://analytics.nanoco.com.vn`. Must be https. matomo.js and matomo.php are loaded
+     * from it unless `scriptUrl` and `trackerUrl` say otherwise; with both of those set it may be left out.
+     */
+    url?: string;
+    /**
+     * Where matomo.js is loaded from instead of `${url}/matomo.js`: an absolute https URL or a path on the page's
+     * own origin (`/api/pulse/script`), for a first-party proxy.
+     */
+    scriptUrl?: string;
+    /** Where hits are sent instead of `${url}/matomo.php`: an absolute https URL or a path on the page's origin (`/api/pulse`). */
+    trackerUrl?: string;
     /** Matomo site id. A positive integer, as a number or a numeric string. */
     siteId: number | string | undefined;
     /** Set to `false` to turn every call into a no-op. Default `true`. */
@@ -36,6 +46,12 @@ interface MatomoTrackerOptions {
      * length limits but needs the page origin to be allowed by Matomo's CORS settings.
      */
     requestMethod?: 'GET' | 'POST';
+    /**
+     * `true` queues Matomo `alwaysUseSendBeacon`: every request goes out through `navigator.sendBeacon`, which the
+     * browser finishes even when the page navigates away right after it. `false` queues `disableAlwaysUseSendBeacon`.
+     * Left out, matomo.js decides: the one analytics.nanoco.com.vn serves already uses sendBeacon by default.
+     */
+    sendBeacon?: boolean;
     /** `trackError` sends at most this many events per page view. Default `10`. */
     maxErrorEventsPerPage?: number;
     /** Logs every command and warns about suspicious event names to the console. Default `false`. */
@@ -54,6 +70,8 @@ interface PageView {
     title?: string;
     /** Track even when the URL equals the last tracked page view. */
     force?: boolean;
+    /** Custom dimensions sent with this hit only. They override a dimension of the same id set before. */
+    dimensions?: DimensionMap;
 }
 interface TrackedEvent {
     category: string;
@@ -61,11 +79,27 @@ interface TrackedEvent {
     /** Trimmed to 100 characters. Keep it low-cardinality: no ids, emails or free text. */
     name?: string;
     value?: number;
+    /** Custom dimensions sent with this hit only. They override a dimension of the same id set before. */
+    dimensions?: DimensionMap;
+}
+/** The results page a site search is tracked as. */
+interface SiteSearchPage {
+    /** Absolute URL or path. Default `window.location.href`. */
+    url?: string;
 }
 interface SiteSearch {
     keyword: string;
     category?: string;
     resultsCount?: number;
+    /** Custom dimensions sent with this hit only. They override a dimension of the same id set before. */
+    dimensions?: DimensionMap;
+    /**
+     * Tracks the search as the page view of its results page, as Matomo counts it (call it instead of
+     * `trackPageView` there): the hit reports this page's URL and the previous page as its referrer, and starts the
+     * new visit a `reset()` left pending. `true` uses `window.location.href`. Default: the search is sent with the
+     * page context of the last tracked view, as in 1.0.
+     */
+    page?: boolean | SiteSearchPage;
 }
 /** One category, or up to five (Matomo drops the rest). */
 type EcommerceCategory = string | string[];
@@ -132,4 +166,4 @@ interface MatomoTracker {
 declare function createMatomoTracker(options: MatomoTrackerOptions): MatomoTracker;
 
 export { createMatomoTracker };
-export type { DimensionMap, DimensionValue, EcommerceCategory, EcommerceItem, EcommerceOrder, EcommerceProduct, MatomoCommand, MatomoEcommerce, MatomoTracker, MatomoTrackerOptions, PageView, SiteSearch, TrackedEvent, UserIdentity };
+export type { DimensionMap, DimensionValue, EcommerceCategory, EcommerceItem, EcommerceOrder, EcommerceProduct, MatomoCommand, MatomoEcommerce, MatomoTracker, MatomoTrackerOptions, PageView, SiteSearch, SiteSearchPage, TrackedEvent, UserIdentity };
