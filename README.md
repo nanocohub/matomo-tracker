@@ -70,7 +70,7 @@ cannot be queued (see "What the tracker does for you").
 | `linkTracking`          | `true`         | Matomo `enableLinkTracking`: outlinks and downloads. They report the **raw** link URL, see convention 10.     |
 | `heartbeatSeconds`      | `15`           | Time on page. `false` turns it off. Matomo enforces a minimum of 5.                                            |
 | `jsErrorTracking`       | `false`        | Matomo `enableJSErrorTracking`. **Off by default for privacy**, see the note below.                            |
-| `keepQueryParams`       | `[]`           | Page URLs keep **only** these query parameters. The `#fragment` is always dropped.                             |
+| `keepQueryParams`       | `[]`           | Page URLs keep **only** these query parameters. The `#fragment` is always dropped. Campaigns: convention 5.    |
 | `normalizePath`         | identity       | Maps the pathname before it is reported, e.g. `/orders/123` to `/orders/:id`.                                  |
 | `domains`               | -              | Matomo `setDomains`: hosts that count as internal links.                                                       |
 | `cookieDomain`          | -              | Matomo `setCookieDomain`, e.g. `*.nanoco.com.vn`.                                                              |
@@ -407,6 +407,19 @@ For a plain `<script>` page with no modules, load `dist/browser.global.js` from 
    warns about emails, UUIDs, long numbers, URLs and free text.
 5. **Keep only whitelisted query params** (`keepQueryParams`). Everything else, OAuth `?code=` and `?token=`
    included, never reaches Matomo. Use `normalizePath` to fold ids (`/orders/:id`) so reports group.
+   **Campaign parameters are query params too.** matomo.js reads the campaign of a visit from the page URL the
+   tracker sets (not from `location.href`), so an inbound `?utm_source=...` link counts as a campaign only when its
+   parameters are kept. A site that gets campaign traffic (the website, links in emails or chat) whitelists them:
+
+   ```ts
+   const CAMPAIGN_PARAMS = [
+     'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id',
+     'mtm_campaign', 'mtm_kwd', 'mtm_keyword', 'mtm_source', 'mtm_medium', 'mtm_content', 'mtm_cid', 'mtm_group',
+     'mtm_placement', 'pk_campaign', 'pk_kwd', 'pk_keyword', 'pk_source', 'pk_medium', 'pk_content', 'pk_cid',
+     'matomo_campaign', 'matomo_kwd', 'piwik_campaign', 'piwik_kwd',
+   ];
+   createMatomoTracker({ ..., keepQueryParams: ['page', ...CAMPAIGN_PARAMS] });
+   ```
 6. **Page titles are reported as they are.** If `document.title` contains a name or an id, pass `title`
    explicitly to `trackPageView` (or `useMatomoPageView`).
 7. **Errors**: report them with `trackError(kind)`, which takes a kind from a closed set (`ApiTimeout`,
